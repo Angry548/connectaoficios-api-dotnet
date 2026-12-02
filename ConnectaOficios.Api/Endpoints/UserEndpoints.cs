@@ -72,6 +72,20 @@ public static class UserEndpoints
         })
         .WithName("LoginUser");
 
+        group.MapPost("/refresh", async (RefreshTokenRequest request, IUserServices service) =>
+        {
+            var result = await service.Refresh(request.RefreshToken);
+            return result is null ? Results.Unauthorized() : Results.Ok(result);
+        }).AllowAnonymous().WithName("RefreshSession")
+          .WithSummary("Renueva la sesi?n y rota el refresh token.");
+
+        group.MapPost("/logout", async (RefreshTokenRequest request, IUserServices service) =>
+        {
+            await service.Logout(request.RefreshToken);
+            return Results.NoContent();
+        }).AllowAnonymous().WithName("LogoutSession")
+          .WithSummary("Revoca el refresh token de la sesi?n.");
+
         group.MapGet("/{id:int}", async (
     int id,
     IUserServices userServices) =>
