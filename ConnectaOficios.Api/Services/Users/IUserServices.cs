@@ -9,6 +9,10 @@ public interface IUserServices
 
     Task<LoginResponse?> Login(LoginRequest login);
 
+    Task<LoginResponse?> Refresh(string refreshToken);
+
+    Task Logout(string refreshToken);
+
     Task<PagedResult<UserResponse>> GetAll(
         string? nombre = null,
         string? correo = null,

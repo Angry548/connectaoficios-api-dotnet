@@ -11,6 +11,17 @@ public static class AdminBootstrapService
         IServiceProvider services,
         IConfiguration configuration)
     {
+        var nombre = configuration["BootstrapAdmin:Nombre"];
+        var correo = configuration["BootstrapAdmin:Correo"];
+        var password = configuration["BootstrapAdmin:Password"];
+
+        if (string.IsNullOrWhiteSpace(nombre) ||
+            string.IsNullOrWhiteSpace(correo) ||
+            string.IsNullOrWhiteSpace(password))
+        {
+            return;
+        }
+
         using var scope = services.CreateScope();
 
         var db = scope.ServiceProvider
@@ -24,19 +35,6 @@ public static class AdminBootstrapService
         u.Estado == EstadoUsuario.Activo);
 
         if (principalExists)
-        {
-            return;
-        }
-
-        var nombre = configuration["BootstrapAdmin:Nombre"];
-        var correo = configuration["BootstrapAdmin:Correo"];
-        var password = configuration["BootstrapAdmin:Password"];
-
-        // Si las credenciales iniciales no están configuradas,
-        // no se crea ninguna cuenta.
-        if (string.IsNullOrWhiteSpace(nombre) ||
-            string.IsNullOrWhiteSpace(correo) ||
-            string.IsNullOrWhiteSpace(password))
         {
             return;
         }

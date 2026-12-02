@@ -18,18 +18,21 @@ public class UserServices : IUserServices
     private readonly IMapper _mapper;
     private readonly IJwtService _jwtService;
     private readonly IEmailService _emailService;
+    private readonly IConfiguration? _configuration;
 
     public UserServices(
     ApplicationDbContext db,
     IMapper mapper,
     IJwtService jwtService,
     IHostEnvironment environment,
-    IEmailService emailService)
+    IEmailService emailService,
+    IConfiguration? configuration = null)
     {
         _db = db;
         _mapper = mapper;
         _jwtService = jwtService;
         _emailService = emailService;
+        _configuration = configuration;
     }
 
     public async Task<UserResponse?> Register(UserRequest user)
@@ -108,16 +111,80 @@ public class UserServices : IUserServices
         }
 
         usuario.UltimoAcceso = DateTime.UtcNow;
-
-        await _db.SaveChangesAsync();
-
+        var refreshToken = CreateRefreshToken(usuario.Id);
+        _db.RefreshTokens.Add(refreshToken.Entity);
         var token = _jwtService.GenerateToken(usuario);
+        await _db.SaveChangesAsync();
 
         return new LoginResponse
         {
             Token = token,
+            RefreshToken = refreshToken.Raw,
             Usuario = _mapper.Map<UserResponse>(usuario)
         };
+    }
+
+    private static string HashToken(string token) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
+
+    private (string Raw, RefreshToken Entity) CreateRefreshToken(int userId)
+    {
+        var raw = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        var now = DateTime.UtcNow;
+        var days = _configuration?.GetValue<int>("Jwt:RefreshTokenExpirationDays") ?? 30;
+        if (days <= 0) days = 30;
+        return (raw, new RefreshToken
+        {
+            UsuarioId = userId, TokenHash = HashToken(raw), FechaCreacion = now,
+            FechaExpiracion = now.AddDays(days)
+        });
+    }
+
+    public async Task<LoginResponse?> Refresh(string refreshToken)
+    {
+        if (string.IsNullOrWhiteSpace(refreshToken) || refreshToken.Length > 256) return null;
+        var hash = HashToken(refreshToken);
+        var current = await _db.RefreshTokens.Include(x => x.Usuario).ThenInclude(x => x.Rol)
+            .SingleOrDefaultAsync(x => x.TokenHash == hash);
+        var now = DateTime.UtcNow;
+        if (current == null || current.FechaRevocacion != null || current.FechaExpiracion <= now ||
+            current.Usuario == null || current.Usuario.Estado != EstadoUsuario.Activo) return null;
+
+        var next = CreateRefreshToken(current.UsuarioId);
+        var accessToken = _jwtService.GenerateToken(current.Usuario);
+        current.FechaRevocacion = now;
+        current.ReemplazadoPorTokenHash = next.Entity.TokenHash;
+        _db.RefreshTokens.Add(next.Entity);
+        try
+        {
+            // SaveChanges is atomic on relational providers; the concurrency token permits only one winner.
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return null;
+        }
+        return new LoginResponse { Token = accessToken, RefreshToken = next.Raw,
+            Usuario = _mapper.Map<UserResponse>(current.Usuario) };
+    }
+
+    public async Task Logout(string refreshToken)
+    {
+        if (string.IsNullOrWhiteSpace(refreshToken) || refreshToken.Length > 256) return;
+        var hash = HashToken(refreshToken);
+        var token = await _db.RefreshTokens.SingleOrDefaultAsync(x => x.TokenHash == hash);
+        if (token == null || token.FechaRevocacion != null) return;
+        token.FechaRevocacion = DateTime.UtcNow;
+        try { await _db.SaveChangesAsync(); }
+        catch (DbUpdateConcurrencyException) { /* Already consumed or revoked. */ }
+    }
+
+    private async Task RevokeUserTokens(int userId)
+    {
+        var now = DateTime.UtcNow;
+        var tokens = await _db.RefreshTokens.Where(x => x.UsuarioId == userId &&
+            x.FechaRevocacion == null && x.FechaExpiracion > now).ToListAsync();
+        foreach (var token in tokens) token.FechaRevocacion = now;
     }
 
     public async Task<PagedResult<UserResponse>> GetAll(
@@ -413,6 +480,7 @@ public class UserServices : IUserServices
         usuario.PasswordResetTokenExpiresAt = null;
 
         usuario.FechaActualizacion = DateTime.UtcNow;
+        await RevokeUserTokens(usuario.Id);
 
         await _db.SaveChangesAsync();
 
@@ -565,6 +633,7 @@ public class UserServices : IUserServices
         usuario.PasswordResetTokenExpiresAt = null;
 
         usuario.FechaActualizacion = DateTime.UtcNow;
+        await RevokeUserTokens(usuario.Id);
 
         await _db.SaveChangesAsync();
 
